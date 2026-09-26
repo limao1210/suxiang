@@ -1,0 +1,12 @@
+# Godot 4 缓存目录（自动生成，请勿提交）
+.godot/
+
+# 导出相关配置
+export_presets.cfg
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 本地工具工作目录（请勿提交）
+.workbuddy/
