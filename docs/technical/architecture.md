@@ -8,6 +8,7 @@
 - `scenes/`：场景文件 `.tscn`，按「角色 / 关卡 / UI / 道具」归档。
 - `scripts/`：脚本 `.gd`，按「autoload / actors / components / systems / resources / utils」归档。
 - `docs/`：项目文档。
+- 按不同玩法类型进行细分文件夹，例如做一个拼图玩法，可以这么创建 scripts/resources/puzzle
 
 ## 2. 命名规范
 
