@@ -11,9 +11,13 @@ config_version=5
 [application]
 
 config/name="suxiang"
-run/main_scene="res://scenes/puzzle/puzzle_game.tscn"
+run/main_scene="res://scenes/ui/login/login_scene.tscn"
 config/features=PackedStringArray("4.7")
 config/icon="res://icon.svg"
+
+[autoload]
+
+PlayerManager="*res://scripts/autoload/player_manager.gd"
 
 [display]
 

@@ -1,23 +1,48 @@
 class_name PuzzleGame
 extends Control
 
-## 拼图完成时发出（供其他系统监听，例如结算、跳转等）。
+## 难度枚举：简单 3x3 / 普通 4x4 / 困难 5x5。
+enum Difficulty { EASY, NORMAL, HARD }
+
+## 各难度对应的网格行列数（与 Difficulty 枚举顺序一致）。
+const GRID_SIZES: Array[int] = [3, 4, 5]
+
+## 各难度对应的显示名称。
+const DIFFICULTY_NAMES: Array[String] = ["简单 3×3", "普通 4×4", "困难 5×5"]
+
+## 预注册的拼图图片路径列表（相对 res://，导出发布版也可正常使用）。
+## 添加图片：把图片放到 docs/art/ 下，然后在此列表加一行路径，如 "res://docs/art/新图.png"。
+## 删除图片：删除对应的那一行即可。
+const IMAGE_PATHS: Array[String] = [
+	"res://assets/art/sprites/puzzle/1.png",
+	"res://assets/art/sprites/puzzle/2.png",
+	"res://assets/art/sprites/puzzle/3.png",
+	"res://assets/art/sprites/puzzle/4.png",
+]
+
+## 与 IMAGE_PATHS 一一对应的图片 ID（用于服务端图鉴/通关记录，与服务端 image_id 一致）。
+const IMAGE_IDS: Array[int] = [1, 2, 3, 4]
+
+## 难度对应的 API 字符串（与服务端一致）。
+const DIFFICULTY_API: Array[String] = ["easy", "normal", "hard"]
+
+## 拼图完成时发出（供其他系统监听）。
 signal puzzle_completed
 
-## 当前使用的图片 ID（预留，后续可按此加载不同拼图资源）。
-@export var image_id: int = 0
+## 当前难度（简单 3x3 / 普通 4x4 / 困难 5x5）。
+var difficulty: Difficulty = Difficulty.EASY
 
-## 拼图原图（正方形图片，可直接在编辑器里替换为你自己的图片）。
-@export var puzzle_texture: Texture2D
+## 当前使用的图片 ID（对应 IMAGE_IDS，即服务端图鉴里的图片 ID；-1 表示尚未选择）。
+var image_id: int = -1
 
-## 碎片行列数（简单模式固定为 3）。
-@export var grid_size: int = 3
-
-## 拼图区域显示边长（逻辑像素，建议能被 grid_size 整除）。
+## 拼图区域显示边长（逻辑像素，所有难度统一）。
 @export var board_size: float = 540.0
 
 ## 是否已完成（预留变量）。
 var is_completed: bool = false
+
+## 当前使用的拼图原图（运行时从 docs/art 随机加载）。
+var puzzle_texture: Texture2D
 
 var _board: Control
 var _pieces: Array[PuzzlePiece] = []
@@ -26,27 +51,53 @@ var _restart_button: Button
 var _show_image_button: Button
 var _completion_dialog: AcceptDialog
 var _preview_overlay: Control
+var _preview_texture_rect: TextureRect
+var _difficulty_group: ButtonGroup
 
 
 func _ready() -> void:
-	_piece_size = board_size / float(grid_size)
-	_ensure_texture()
-	if puzzle_texture == null:
-		return
 	_build_background()
-	_build_board()
+	_build_difficulty_bar()
+	_build_back_button()
 	_build_buttons()
 	_build_completion_dialog()
 	_build_preview_overlay()
+	_start_new_game()
+
+
+## 开始新的一局：随机选图 + 按当前难度重建棋盘 + 打乱。
+func _start_new_game() -> void:
+	is_completed = false
+	_completion_dialog.hide()
+	_pick_random_image()
+	if puzzle_texture == null:
+		return
+	_rebuild_board()
 	_shuffle_pieces()
 
 
-## 若未在编辑器里指定图片，则回退到占位原图。
-func _ensure_texture() -> void:
+## 从预注册列表 IMAGE_PATHS 中随机选取一张图（避免与上一张重复）。
+func _pick_random_image() -> void:
+	if IMAGE_PATHS.is_empty():
+		puzzle_texture = null
+		push_error("PuzzleGame: IMAGE_PATHS 为空，请在脚本中预注册图片路径。")
+		return
+	var new_index: int = 0
+	if IMAGE_PATHS.size() == 1:
+		new_index = 0
+	else:
+		var current_index: int = IMAGE_IDS.find(image_id)
+		var candidates: Array[int] = []
+		for i in range(IMAGE_PATHS.size()):
+			if i != current_index:
+				candidates.append(i)
+		new_index = candidates[randi_range(0, candidates.size() - 1)]
+	image_id = IMAGE_IDS[new_index]
+	puzzle_texture = load(IMAGE_PATHS[new_index]) as Texture2D
 	if puzzle_texture == null:
-		puzzle_texture = load("res://assets/art/sprites/puzzle/puzzle_source.png") as Texture2D
-	if puzzle_texture == null:
-		push_error("PuzzleGame: 未找到拼图原图，请在编辑器中为 puzzle_texture 赋值。")
+		push_error("PuzzleGame: 加载图片失败：" + IMAGE_PATHS[new_index])
+	elif _preview_texture_rect != null:
+		_preview_texture_rect.texture = puzzle_texture
 
 
 func _build_background() -> void:
@@ -57,38 +108,109 @@ func _build_background() -> void:
 	add_child(bg)
 
 
-## 构建中央拼图工作区，并生成 9 块碎片。
-func _build_board() -> void:
-	_board = Control.new()
-	_board.name = "Board"
-	_board.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_board.anchor_left = 0.5
-	_board.anchor_top = 0.5
-	_board.anchor_right = 0.5
-	_board.anchor_bottom = 0.5
+## 难度选择栏：位于拼图工作区上方，水平居中。
+func _build_difficulty_bar() -> void:
+	_difficulty_group = ButtonGroup.new()
+
+	var viewport: Vector2 = get_viewport_rect().size
+	var board_top: float = (viewport.y - board_size) * 0.5
+	var bar_height := 40.0
+	var gap := 12.0
+
+	var bar := HBoxContainer.new()
+	bar.name = "DifficultyBar"
+	bar.add_theme_constant_override("separation", 12)
+	bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	bar.anchor_left = 0.0
+	bar.anchor_right = 1.0
+	bar.offset_bottom = board_top - gap
+	bar.offset_top = bar.offset_bottom - bar_height
+	add_child(bar)
+
+	var label := Label.new()
+	label.name = "DifficultyLabel"
+	label.text = "难度："
+	bar.add_child(label)
+
+	_add_difficulty_button(bar, Difficulty.EASY)
+	_add_difficulty_button(bar, Difficulty.NORMAL)
+	_add_difficulty_button(bar, Difficulty.HARD)
+
+
+func _add_difficulty_button(bar: HBoxContainer, diff: Difficulty) -> void:
+	var btn := Button.new()
+	btn.name = "DifficultyButton%d" % diff
+	btn.text = DIFFICULTY_NAMES[diff]
+	btn.toggle_mode = true
+	btn.button_group = _difficulty_group
+	btn.button_pressed = (diff == difficulty)
+	btn.pressed.connect(_on_difficulty_pressed.bind(diff))
+	bar.add_child(btn)
+
+
+## 左上角返回主界面按钮。
+func _build_back_button() -> void:
+	var back_button := Button.new()
+	back_button.name = "BackButton"
+	back_button.text = "返回"
+	back_button.anchor_left = 0.0
+	back_button.anchor_top = 0.0
+	back_button.offset_left = 16.0
+	back_button.offset_top = 16.0
+	back_button.pressed.connect(_on_back_pressed)
+	add_child(back_button)
+
+
+func _on_back_pressed() -> void:
+	get_tree().change_scene_to_file("res://scenes/ui/main_menu/main_menu.tscn")
+
+
+func _on_difficulty_pressed(diff: Difficulty) -> void:
+	if diff == difficulty:
+		return
+	difficulty = diff
+	_start_new_game()
+
+
+## 构建中央拼图工作区，并按当前难度生成碎片。
+func _rebuild_board() -> void:
+	for piece in _pieces:
+		piece.visible = false
+		piece.queue_free()
+	_pieces.clear()
+
+	if _board == null:
+		_board = Control.new()
+		_board.name = "Board"
+		_board.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_board.anchor_left = 0.5
+		_board.anchor_top = 0.5
+		_board.anchor_right = 0.5
+		_board.anchor_bottom = 0.5
+		add_child(_board)
 	var half: float = board_size * 0.5
 	_board.offset_left = -half
 	_board.offset_top = -half
 	_board.offset_right = half
 	_board.offset_bottom = half
-	add_child(_board)
 
-	var cell_size: float = board_size / float(grid_size)
+	var gs: int = GRID_SIZES[difficulty]
+	_piece_size = board_size / float(gs)
 	var tex_size: Vector2 = puzzle_texture.get_size()
-	for index in range(grid_size * grid_size):
+	for index in range(gs * gs):
 		var piece := PuzzlePiece.new()
 		piece.name = "Piece%d" % index
-		piece.setup(index, _make_atlas_texture(index, tex_size), cell_size, grid_size)
+		piece.setup(index, _make_atlas_texture(index, gs, tex_size), _piece_size, gs)
 		piece.swap_requested.connect(_on_swap_requested)
 		_board.add_child(piece)
 		_pieces.append(piece)
 
 
 ## 用 AtlasTexture 从原图裁切出第 index 块碎片。
-func _make_atlas_texture(index: int, tex_size: Vector2) -> AtlasTexture:
-	var cell: float = tex_size.x / float(grid_size)
-	var col: int = index % grid_size
-	var row: int = index / grid_size
+func _make_atlas_texture(index: int, gs: int, tex_size: Vector2) -> AtlasTexture:
+	var cell: float = tex_size.x / float(gs)
+	var col: int = index % gs
+	var row: int = index / gs
 	var atlas := AtlasTexture.new()
 	atlas.atlas = puzzle_texture
 	atlas.region = Rect2(col * cell, row * cell, cell, cell)
@@ -135,6 +257,7 @@ func _build_preview_overlay() -> void:
 	_preview_overlay = Control.new()
 	_preview_overlay.name = "PreviewOverlay"
 	_preview_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_preview_overlay.z_index = 100
 	_preview_overlay.visible = false
 	add_child(_preview_overlay)
 
@@ -145,14 +268,13 @@ func _build_preview_overlay() -> void:
 	dim.gui_input.connect(_on_preview_overlay_input)
 	_preview_overlay.add_child(dim)
 
-	var tex_rect := TextureRect.new()
-	tex_rect.name = "PreviewTexture"
-	tex_rect.texture = puzzle_texture
-	tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	tex_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tex_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_preview_overlay.add_child(tex_rect)
+	_preview_texture_rect = TextureRect.new()
+	_preview_texture_rect.name = "PreviewTexture"
+	_preview_texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_preview_texture_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_preview_texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_texture_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_preview_overlay.add_child(_preview_texture_rect)
 
 	var close_button := Button.new()
 	close_button.name = "CloseButton"
@@ -181,14 +303,14 @@ func _hide_preview() -> void:
 	_preview_overlay.hide()
 
 
-## 随机打乱碎片。尽量不处于完成状态，且已归位碎片不超过 2 块。
+## 随机打乱碎片。尽量不直接完成，且已归位碎片不超过 2 块。
 func _shuffle_pieces() -> void:
 	var n: int = _pieces.size()
 	var order: Array[int] = []
 	for i in range(n):
 		order.append(i)
 	var attempts: int = 0
-	while attempts < 100:
+	while attempts < 200:
 		order.shuffle()
 		if _count_fixed_points(order) <= 2:
 			break
@@ -241,8 +363,19 @@ func _check_completion() -> void:
 		piece.restore_brightness()
 	puzzle_completed.emit()
 	_completion_dialog.popup_centered()
+	_submit_clear_async()
 
 
+## 通关后异步向服务端提交（服务端负责扣体力、加积分、记录图鉴）。
+func _submit_clear_async() -> void:
+	var res: Dictionary = await PlayerManager.submit_clear(image_id, DIFFICULTY_API[difficulty])
+	if res.get("success", false):
+		print("通关已提交：", res.get("message", ""))
+	else:
+		push_warning("通关提交失败：" + str(res.get("message", "")))
+
+
+## 重新开始：只重新打乱，不换图、不换难度。
 func _on_restart_pressed() -> void:
 	is_completed = false
 	_completion_dialog.hide()
