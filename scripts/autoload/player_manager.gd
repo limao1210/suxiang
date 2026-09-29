@@ -150,6 +150,19 @@ func get_collection() -> Dictionary:
 	return await api.get_collection()
 
 
+func get_gallery() -> Dictionary:
+	return await api.get_gallery()
+
+
+func get_leaderboard(limit: int = 50, offset: int = 0) -> Dictionary:
+	return await api.get_leaderboard(limit, offset)
+
+
+## 下载并缓存图片（图鉴缩略图/大图）。
+func load_image(url: String) -> Texture2D:
+	return await api.load_texture_from_url(url)
+
+
 ## 统一广播常用数值变化信号。
 func _emit_stat_signals() -> void:
 	points_changed.emit(current_data.total_points, current_data.remaining_points)

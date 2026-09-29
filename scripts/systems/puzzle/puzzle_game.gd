@@ -11,7 +11,7 @@ const GRID_SIZES: Array[int] = [3, 4, 5]
 const DIFFICULTY_NAMES: Array[String] = ["简单 3×3", "普通 4×4", "困难 5×5"]
 
 ## 预注册的拼图图片路径列表（相对 res://，导出发布版也可正常使用）。
-## 添加图片：把图片放到 docs/art/ 下，然后在此列表加一行路径，如 "res://docs/art/新图.png"。
+## 添加图片：把图片放到 assets/art/sprites/puzzle/ 下，然后在此列表加一行路径，如 "res://assets/art/sprites/puzzle/新图.png"。
 ## 删除图片：删除对应的那一行即可。
 const IMAGE_PATHS: Array[String] = [
 	"res://assets/art/sprites/puzzle/1.png",
@@ -41,7 +41,7 @@ var image_id: int = -1
 ## 是否已完成（预留变量）。
 var is_completed: bool = false
 
-## 当前使用的拼图原图（运行时从 docs/art 随机加载）。
+## 当前使用的拼图原图（运行时从 assets/art/sprites/puzzle 随机加载）。
 var puzzle_texture: Texture2D
 
 var _board: Control
@@ -237,6 +237,12 @@ func _build_buttons() -> void:
 	_restart_button.pressed.connect(_on_restart_pressed)
 	buttons.add_child(_restart_button)
 
+	var complete_button := Button.new()
+	complete_button.name = "CompleteButton"
+	complete_button.text = "一键完成"
+	complete_button.pressed.connect(_on_complete_pressed)
+	buttons.add_child(complete_button)
+
 	_show_image_button = Button.new()
 	_show_image_button.name = "ShowImageButton"
 	_show_image_button.text = "查看原图"
@@ -380,6 +386,17 @@ func _on_restart_pressed() -> void:
 	is_completed = false
 	_completion_dialog.hide()
 	_shuffle_pieces()
+
+
+## 一键完成：把所有碎片直接归位并触发完成结算（测试用）。
+func _on_complete_pressed() -> void:
+	if is_completed:
+		return
+	for piece in _pieces:
+		piece.current_slot = piece.correct_index
+		piece.apply_position()
+	_refresh_locks()
+	_check_completion()
 
 
 func _on_show_image_pressed() -> void:

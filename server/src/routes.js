@@ -112,20 +112,12 @@ router.post("/clear", authMiddleware, async (req, res) => {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const [rows] = await conn.query("SELECT * FROM players WHERE player_id = ? FOR UPDATE", [req.player_id]);
+    const [rows] = await conn.query("SELECT player_id FROM players WHERE player_id = ? FOR UPDATE", [req.player_id]);
     if (rows.length === 0) {
       await conn.rollback();
       return res.json({ success: false, message: "玩家不存在", code: "PLAYER_NOT_FOUND" });
     }
-    const player = rows[0];
-    if (player.stamina < STAMINA_COST_PER_CLEAR) {
-      await conn.rollback();
-      return res.json({ success: false, message: "体力不足，无法结算", code: "NOT_ENOUGH_STAMINA" });
-    }
-    await conn.query("UPDATE players SET stamina = stamina - ? WHERE player_id = ?", [
-      STAMINA_COST_PER_CLEAR,
-      req.player_id,
-    ]);
+    // 记录图鉴（同一图片只记录一次，用于图鉴收集）
     let firstClear = false;
     const [existing] = await conn.query(
       "SELECT id FROM player_cleared_images WHERE player_id = ? AND image_id = ?",
@@ -137,17 +129,23 @@ router.post("/clear", authMiddleware, async (req, res) => {
         "INSERT INTO player_cleared_images (player_id, image_id) VALUES (?, ?)",
         [req.player_id, imageId]
       );
-      await conn.query(
-        "UPDATE players SET total_points = total_points + ?, remaining_points = remaining_points + ? WHERE player_id = ?",
-        [points, points, req.player_id]
-      );
     }
+    // 每次通关都按难度发放积分（1/2/3）
+    await conn.query(
+      "UPDATE players SET total_points = total_points + ?, remaining_points = remaining_points + ? WHERE player_id = ?",
+      [points, points, req.player_id]
+    );
+    // 扣一点体力（不低于 0）
+    await conn.query(
+      "UPDATE players SET stamina = GREATEST(stamina - ?, 0) WHERE player_id = ?",
+      [STAMINA_COST_PER_CLEAR, req.player_id]
+    );
     await conn.commit();
     const data = await getPlayerData(req.player_id);
     res.json({
       success: true,
       data,
-      message: firstClear ? "首次通关，获得 " + points + " 积分" : "该图片已通关，不重复奖励",
+      message: firstClear ? "通关成功，获得 " + points + " 积分，已收录图鉴" : "通关成功，获得 " + points + " 积分",
     });
   } catch (e) {
     await conn.rollback();
@@ -387,6 +385,83 @@ router.get("/collection", authMiddleware, async (req, res) => {
   );
   const ids = cleared.map((c) => c.image_id);
   res.json({ success: true, data: { cleared_image_ids: ids, cleared_count: ids.length } });
+});
+
+// 13. 图鉴列表（未解锁不返回原图/缩略图 URL）
+router.get("/gallery", authMiddleware, async (req, res) => {
+  const [rows] = await pool.query(
+    `SELECT pi.image_id, pi.title, pi.description, pi.image_path, pi.thumbnail_path, pi.difficulty,
+            pi.sort_order, pci.cleared_at
+     FROM puzzle_images pi
+     LEFT JOIN player_cleared_images pci ON pci.image_id = pi.image_id AND pci.player_id = ?
+     WHERE pi.is_active = 1
+     ORDER BY pi.sort_order ASC, pi.image_id ASC`,
+    [req.player_id]
+  );
+  const baseUrl = req.protocol + "://" + req.get("host");
+  let clearedCount = 0;
+  const images = rows.map((r) => {
+    const unlocked = r.cleared_at != null;
+    if (unlocked) clearedCount += 1;
+    return {
+      image_id: r.image_id,
+      title: unlocked ? r.title : "???",
+      description: unlocked ? r.description : "",
+      difficulty: r.difficulty,
+      unlocked: unlocked,
+      thumbnail_url: unlocked ? baseUrl + r.thumbnail_path : null,
+      image_url: unlocked ? baseUrl + r.image_path : null,
+      cleared_at: r.cleared_at,
+    };
+  });
+  res.json({ success: true, data: { total_count: rows.length, cleared_count: clearedCount, images } });
+});
+
+// 14. 排行榜（按总积分降序，前 100 名 + 当前玩家排名）
+router.get("/leaderboard", authMiddleware, async (req, res) => {
+  const limit = Math.min(Math.max(1, Number(req.query.limit) || 50), 100);
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  const [[total]] = await pool.query("SELECT COUNT(*) AS cnt FROM players");
+  const [rows] = await pool.query(
+    "SELECT player_id, player_name, avatar, total_points FROM players ORDER BY total_points DESC, created_at ASC LIMIT ? OFFSET ?",
+    [limit, offset]
+  );
+  const baseUrl = req.protocol + "://" + req.get("host");
+  const toAvatarUrl = (avatar) =>
+    avatar && avatar.startsWith("/") ? baseUrl + avatar : baseUrl + "/avatars/default.png";
+  const entries = rows.map((r, i) => ({
+    rank: offset + i + 1,
+    player_id: r.player_id,
+    player_name: r.player_name,
+    avatar_url: toAvatarUrl(r.avatar),
+    total_points: r.total_points,
+  }));
+  // 当前玩家排名
+  let my_rank = 0;
+  let my_entry = null;
+  const [meRows] = await pool.query(
+    "SELECT player_id, player_name, avatar, total_points, created_at FROM players WHERE player_id = ?",
+    [req.player_id]
+  );
+  if (meRows.length > 0) {
+    const me = meRows[0];
+    const [[cntRow]] = await pool.query(
+      "SELECT COUNT(*) AS cnt FROM players WHERE total_points > ? OR (total_points = ? AND created_at < ?)",
+      [me.total_points, me.total_points, me.created_at]
+    );
+    my_rank = cntRow.cnt + 1;
+    my_entry = {
+      rank: my_rank,
+      player_id: me.player_id,
+      player_name: me.player_name,
+      avatar_url: toAvatarUrl(me.avatar),
+      total_points: me.total_points,
+    };
+  }
+  res.json({
+    success: true,
+    data: { total_count: total.cnt, limit, offset, entries, my_rank, my_entry },
+  });
 });
 
 module.exports = router;

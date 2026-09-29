@@ -11,6 +11,7 @@ const BASE_URL: String = "http://127.0.0.1:3000/api"
 var token: String = ""
 
 var _http: HTTPRequest
+var _texture_cache: Dictionary = {}
 
 
 func _ready() -> void:
@@ -89,3 +90,40 @@ func spend_coupons(amount: int) -> Dictionary:
 
 func get_collection() -> Dictionary:
 	return await _request(HTTPClient.METHOD_GET, "/collection")
+
+
+func get_gallery() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/gallery")
+
+
+func get_leaderboard(limit: int = 50, offset: int = 0) -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/leaderboard?limit=%d&offset=%d" % [limit, offset])
+
+
+## 从 URL 下载图片并缓存（图鉴缩略图/大图复用）。
+func load_texture_from_url(url: String) -> Texture2D:
+	if url == "":
+		return null
+	if _texture_cache.has(url):
+		return _texture_cache[url]
+	var http := HTTPRequest.new()
+	http.timeout = 10.0
+	add_child(http)
+	var err := http.request(url)
+	if err != OK:
+		http.queue_free()
+		return null
+	var response: Array = await http.request_completed
+	http.queue_free()
+	if int(response[1]) != 200:
+		return null
+	var body: PackedByteArray = response[3]
+	var image := Image.new()
+	var load_err := image.load_png_from_buffer(body)
+	if load_err != OK:
+		load_err = image.load_jpg_from_buffer(body)
+	if load_err != OK:
+		return null
+	var tex := ImageTexture.create_from_image(image)
+	_texture_cache[url] = tex
+	return tex

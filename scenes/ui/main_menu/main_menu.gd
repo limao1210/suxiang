@@ -111,11 +111,11 @@ func _on_exchange_pressed() -> void:
 
 
 func _on_collection_pressed() -> void:
-	_show_placeholder("图鉴")
+	get_tree().change_scene_to_file("res://scenes/ui/gallery/gallery_scene.tscn")
 
 
 func _on_leaderboard_pressed() -> void:
-	_show_placeholder("排行榜")
+	get_tree().change_scene_to_file("res://scenes/ui/leaderboard/leaderboard_scene.tscn")
 
 
 func _on_shop_pressed() -> void:

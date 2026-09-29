@@ -2,6 +2,7 @@
  * 服务端入口：初始化数据库 -> 挂载路由 -> 启动监听。
  */
 require("dotenv").config();
+const path = require("path");
 const express = require("express");
 const { initDatabase } = require("./db");
 const routes = require("./routes");
@@ -19,6 +20,11 @@ app.use((req, res, next) => {
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
+
+// 静态图片资源（图鉴缩略图与原图）
+app.use("/images", express.static(path.join(__dirname, "..", "public", "images")));
+app.use("/thumbs", express.static(path.join(__dirname, "..", "public", "thumbs")));
+app.use("/avatars", express.static(path.join(__dirname, "..", "public", "avatars")));
 
 app.use("/api", routes);
 
