@@ -6,6 +6,7 @@ const express = require("express");
 const crypto = require("crypto");
 const { pool } = require("./db");
 const { hashPassword, verifyPassword, signToken, authMiddleware } = require("./auth");
+const { initLotteryPool, drawOnePrize } = require("./lottery_pool");
 
 const router = express.Router();
 
@@ -15,6 +16,25 @@ const DIFFICULTY_POINTS = { easy: 1, normal: 2, hard: 3 };
 
 /** 货币类型 -> 玩家表字段名 的白名单映射（避免拼接注入）。 */
 const CURRENCY_COLUMNS = { S: "currency_s", A: "currency_a", B: "currency_b" };
+
+/** 抽奖奖池（启动时读取并合并 lottery_pool.json）。 */
+const lotteryPool = initLotteryPool();
+
+/** 把奖品转成返回给客户端的结构（icon_url 拼完整 URL）。 */
+function toPrizeDto(prize, baseUrl) {
+  return {
+    prize_id: prize.prize_id,
+    type: prize.type,
+    currency_type: prize.currency_type || null,
+    item_id: prize.item_id || null,
+    display_name: prize.display_name || "未知奖品",
+    icon_type: prize.icon_type || "text",
+    icon_char: prize.icon_char || "?",
+    icon_url: prize.icon_url ? baseUrl + prize.icon_url : null,
+    icon_color: prize.icon_color || "#FFFFFF",
+    amount: prize.amount || 1,
+  };
+}
 
 /** 查询某个玩家的完整数据（含道具、已通关图片）。 */
 async function getPlayerData(playerId) {
@@ -155,22 +175,20 @@ router.post("/clear", authMiddleware, async (req, res) => {
   }
 });
 
-// 5. 抽奖
-router.post("/lottery", authMiddleware, async (req, res) => {
-  const cost = Math.max(1, Number(req.body.cost) || 1);
-  const roll = Math.random();
-  let rewardType;
-  let rewardAmount;
-  if (roll < 0.05) {
-    rewardType = "S";
-    rewardAmount = 10;
-  } else if (roll < 0.3) {
-    rewardType = "A";
-    rewardAmount = 20;
-  } else {
-    rewardType = "B";
-    rewardAmount = 30;
+// 5. 抽奖奖池（仅展示字段，不含权重，供客户端滚动动画使用）
+router.get("/lottery/pool", authMiddleware, (req, res) => {
+  const baseUrl = req.protocol + "://" + req.get("host");
+  const prizes = lotteryPool.prizes.filter((p) => p.enabled).map((p) => toPrizeDto(p, baseUrl));
+  res.json({ success: true, data: { prizes } });
+});
+
+// 6. 抽奖（1 次或 5 次）
+router.post("/lottery/draw", authMiddleware, async (req, res) => {
+  const times = Number(req.body.times);
+  if (times !== 1 && times !== 5) {
+    return res.json({ success: false, message: "抽奖次数只能是 1 或 5", code: "INVALID_TIMES" });
   }
+  const cost = times;
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -187,19 +205,44 @@ router.post("/lottery", authMiddleware, async (req, res) => {
       cost,
       req.player_id,
     ]);
-    const col = CURRENCY_COLUMNS[rewardType];
-    await conn.query("UPDATE players SET " + col + " = " + col + " + ? WHERE player_id = ?", [
-      rewardAmount,
-      req.player_id,
-    ]);
-    await conn.query("INSERT INTO lottery_logs (player_id, reward_type, reward_amount) VALUES (?, ?, ?)", [
-      req.player_id,
-      rewardType,
-      rewardAmount,
-    ]);
+    const baseUrl = req.protocol + "://" + req.get("host");
+    const results = [];
+    const logResults = [];
+    for (let i = 0; i < times; i++) {
+      const prize = drawOnePrize(lotteryPool);
+      if (!prize) {
+        await conn.rollback();
+        return res.json({ success: false, message: "奖池配置错误", code: "LOTTERY_POOL_ERROR" });
+      }
+      // 发奖
+      if (prize.type === "currency") {
+        const col = CURRENCY_COLUMNS[prize.currency_type];
+        if (col) {
+          await conn.query("UPDATE players SET " + col + " = " + col + " + ? WHERE player_id = ?", [
+            prize.amount,
+            req.player_id,
+          ]);
+        }
+      } else if (prize.type === "item") {
+        await conn.query(
+          "INSERT INTO player_items (player_id, item_id, quantity) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE quantity = quantity + ?",
+          [req.player_id, prize.item_id, prize.amount, prize.amount]
+        );
+      }
+      results.push(toPrizeDto(prize, baseUrl));
+      logResults.push({ prize_id: prize.prize_id, amount: prize.amount });
+    }
+    // 写日志（只存 prize_id + amount）
+    await conn.query(
+      "INSERT INTO lottery_logs (player_id, draw_times, cost_points, results_json) VALUES (?, ?, ?, ?)",
+      [req.player_id, times, cost, JSON.stringify(logResults)]
+    );
     await conn.commit();
     const data = await getPlayerData(req.player_id);
-    res.json({ success: true, data, message: "抽中 " + rewardType + " 级货币 x" + rewardAmount });
+    res.json({
+      success: true,
+      data: { times, cost_points: cost, remaining_points: data.remaining_points, results, player: data },
+    });
   } catch (e) {
     await conn.rollback();
     throw e;
@@ -462,6 +505,83 @@ router.get("/leaderboard", authMiddleware, async (req, res) => {
     success: true,
     data: { total_count: total.cnt, limit, offset, entries, my_rank, my_entry },
   });
+});
+
+/** 查询玩家仓库数据（货币 + 道具列表），icon_url 拼完整 URL（空则返回空串）。 */
+async function getInventoryData(playerId, baseUrl) {
+  const [players] = await pool.query(
+    "SELECT coupon_count, currency_s, currency_a, currency_b FROM players WHERE player_id = ?",
+    [playerId]
+  );
+  const currencies = { coupon_count: 0, currency_s: 0, currency_a: 0, currency_b: 0 };
+  if (players.length > 0) {
+    const p = players[0];
+    currencies.coupon_count = p.coupon_count;
+    currencies.currency_s = p.currency_s;
+    currencies.currency_a = p.currency_a;
+    currencies.currency_b = p.currency_b;
+  }
+  const [rows] = await pool.query(
+    `SELECT id.item_id, id.item_name, id.description, id.icon_type, id.icon_char, id.icon_url, id.icon_color,
+            COALESCE(pi.quantity, 0) AS quantity
+     FROM item_definitions id
+     LEFT JOIN player_items pi ON pi.item_id = id.item_id AND pi.player_id = ?
+     WHERE id.is_active = 1
+     ORDER BY id.sort_order ASC, id.item_id ASC`,
+    [playerId]
+  );
+  const items = rows.map((r) => ({
+    item_id: r.item_id,
+    item_name: r.item_name,
+    description: r.description || "",
+    quantity: r.quantity,
+    icon_type: r.icon_type,
+    icon_char: r.icon_char,
+    icon_url: r.icon_url ? baseUrl + r.icon_url : "",
+    icon_color: r.icon_color,
+  }));
+  return { currencies, items };
+}
+
+// 15. 获取仓库（货币 + 道具列表）
+router.get("/inventory", authMiddleware, async (req, res) => {
+  const baseUrl = req.protocol + "://" + req.get("host");
+  const data = await getInventoryData(req.player_id, baseUrl);
+  res.json({ success: true, data });
+});
+
+// 16. 使用道具（事务 + 行锁扣数量，返回最新仓库数据；道具具体效果后续接入）
+router.post("/inventory/use", authMiddleware, async (req, res) => {
+  const itemId = String(req.body.item_id || "");
+  const amount = Number(req.body.amount);
+  if (!Number.isInteger(amount) || amount <= 0) {
+    return res.json({ success: false, message: "使用数量无效", code: "INVALID_AMOUNT" });
+  }
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query(
+      "SELECT quantity FROM player_items WHERE player_id = ? AND item_id = ? FOR UPDATE",
+      [req.player_id, itemId]
+    );
+    if (rows.length === 0 || rows[0].quantity < amount) {
+      await conn.rollback();
+      return res.json({ success: false, message: "道具数量不足", code: "NOT_ENOUGH_ITEM" });
+    }
+    await conn.query(
+      "UPDATE player_items SET quantity = quantity - ? WHERE player_id = ? AND item_id = ?",
+      [amount, req.player_id, itemId]
+    );
+    await conn.commit();
+    const baseUrl = req.protocol + "://" + req.get("host");
+    const data = await getInventoryData(req.player_id, baseUrl);
+    res.json({ success: true, data, message: "道具使用成功" });
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
 });
 
 module.exports = router;

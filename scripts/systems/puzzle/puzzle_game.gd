@@ -1,15 +1,6 @@
 class_name PuzzleGame
 extends Control
 
-## 难度枚举：简单 3x3 / 普通 4x4 / 困难 5x5。
-enum Difficulty { EASY, NORMAL, HARD }
-
-## 各难度对应的网格行列数（与 Difficulty 枚举顺序一致）。
-const GRID_SIZES: Array[int] = [3, 4, 5]
-
-## 各难度对应的显示名称。
-const DIFFICULTY_NAMES: Array[String] = ["简单 3×3", "普通 4×4", "困难 5×5"]
-
 ## 预注册的拼图图片路径列表（相对 res://，导出发布版也可正常使用）。
 ## 添加图片：把图片放到 assets/art/sprites/puzzle/ 下，然后在此列表加一行路径，如 "res://assets/art/sprites/puzzle/新图.png"。
 ## 删除图片：删除对应的那一行即可。
@@ -23,14 +14,12 @@ const IMAGE_PATHS: Array[String] = [
 ## 与 IMAGE_PATHS 一一对应的图片 ID（用于服务端图鉴/通关记录，与服务端 image_id 一致）。
 const IMAGE_IDS: Array[int] = [1, 2, 3, 4]
 
-## 难度对应的 API 字符串（与服务端一致）。
-const DIFFICULTY_API: Array[String] = ["easy", "normal", "hard"]
-
 ## 拼图完成时发出（供其他系统监听）。
 signal puzzle_completed
 
-## 当前难度（简单 3x3 / 普通 4x4 / 困难 5x5）。
-var difficulty: Difficulty = Difficulty.EASY
+## 当前难度索引（0=简单 3x3 / 1=普通 4x4 / 2=困难 5x5，对应 PuzzleConfig.Difficulty）。
+## 由主界面选择后经 PlayerManager 传入。
+var difficulty: int = 0
 
 ## 当前使用的图片 ID（对应 IMAGE_IDS，即服务端图鉴里的图片 ID；-1 表示尚未选择）。
 var image_id: int = -1
@@ -38,8 +27,11 @@ var image_id: int = -1
 ## 拼图区域显示边长（逻辑像素，所有难度统一）。
 @export var board_size: float = 540.0
 
-## 是否已完成（预留变量）。
+## 是否已完成当前一局（用于锁定交换、阻止重复结算）。
 var is_completed: bool = false
+
+## 本局是否已获得过积分（一次进入拼图场景只加一次分）。
+var _points_awarded: bool = false
 
 ## 当前使用的拼图原图（运行时从 assets/art/sprites/puzzle 随机加载）。
 var puzzle_texture: Texture2D
@@ -49,18 +41,18 @@ var _pieces: Array[PuzzlePiece] = []
 var _piece_size: float = 0.0
 var _restart_button: Button
 var _show_image_button: Button
-var _completion_dialog: AcceptDialog
 var _preview_overlay: Control
 var _preview_texture_rect: TextureRect
-var _difficulty_group: ButtonGroup
+var _notice_overlay: Control
+var _notice_label: Label
 
 
 func _ready() -> void:
+	difficulty = PlayerManager.selected_puzzle_difficulty
 	_build_background()
-	_build_difficulty_bar()
 	_build_back_button()
 	_build_buttons()
-	_build_completion_dialog()
+	_build_notice_overlay()
 	_build_preview_overlay()
 	_start_new_game()
 
@@ -68,7 +60,6 @@ func _ready() -> void:
 ## 开始新的一局：随机选图 + 按当前难度重建棋盘 + 打乱。
 func _start_new_game() -> void:
 	is_completed = false
-	_completion_dialog.hide()
 	_pick_random_image()
 	if puzzle_texture == null:
 		return
@@ -108,46 +99,6 @@ func _build_background() -> void:
 	add_child(bg)
 
 
-## 难度选择栏：位于拼图工作区上方，水平居中。
-func _build_difficulty_bar() -> void:
-	_difficulty_group = ButtonGroup.new()
-
-	var viewport: Vector2 = get_viewport_rect().size
-	var board_top: float = (viewport.y - board_size) * 0.5
-	var bar_height := 40.0
-	var gap := 12.0
-
-	var bar := HBoxContainer.new()
-	bar.name = "DifficultyBar"
-	bar.add_theme_constant_override("separation", 12)
-	bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	bar.anchor_left = 0.0
-	bar.anchor_right = 1.0
-	bar.offset_bottom = board_top - gap
-	bar.offset_top = bar.offset_bottom - bar_height
-	add_child(bar)
-
-	var label := Label.new()
-	label.name = "DifficultyLabel"
-	label.text = "难度："
-	bar.add_child(label)
-
-	_add_difficulty_button(bar, Difficulty.EASY)
-	_add_difficulty_button(bar, Difficulty.NORMAL)
-	_add_difficulty_button(bar, Difficulty.HARD)
-
-
-func _add_difficulty_button(bar: HBoxContainer, diff: Difficulty) -> void:
-	var btn := Button.new()
-	btn.name = "DifficultyButton%d" % diff
-	btn.text = DIFFICULTY_NAMES[diff]
-	btn.toggle_mode = true
-	btn.button_group = _difficulty_group
-	btn.button_pressed = (diff == difficulty)
-	btn.pressed.connect(_on_difficulty_pressed.bind(diff))
-	bar.add_child(btn)
-
-
 ## 左上角返回主界面按钮。
 func _build_back_button() -> void:
 	var back_button := Button.new()
@@ -163,13 +114,6 @@ func _build_back_button() -> void:
 
 func _on_back_pressed() -> void:
 	get_tree().change_scene_to_file("res://scenes/ui/main_menu/main_menu.tscn")
-
-
-func _on_difficulty_pressed(diff: Difficulty) -> void:
-	if diff == difficulty:
-		return
-	difficulty = diff
-	_start_new_game()
 
 
 ## 构建中央拼图工作区，并按当前难度生成碎片。
@@ -194,7 +138,7 @@ func _rebuild_board() -> void:
 	_board.offset_right = half
 	_board.offset_bottom = half
 
-	var gs: int = GRID_SIZES[difficulty]
+	var gs: int = PuzzleConfig.GRID_SIZES[difficulty]
 	_piece_size = board_size / float(gs)
 	var tex_size: Vector2 = puzzle_texture.get_size()
 	for index in range(gs * gs):
@@ -250,12 +194,59 @@ func _build_buttons() -> void:
 	buttons.add_child(_show_image_button)
 
 
-func _build_completion_dialog() -> void:
-	_completion_dialog = AcceptDialog.new()
-	_completion_dialog.name = "CompletionDialog"
-	_completion_dialog.title = "提示"
-	_completion_dialog.dialog_text = "拼图完成"
-	add_child(_completion_dialog)
+## 居中计时提示弹窗（全屏遮罩 + 居中面板 + 文本），渐入渐出、无需点击确定。
+func _build_notice_overlay() -> void:
+	_notice_overlay = Control.new()
+	_notice_overlay.name = "NoticeOverlay"
+	_notice_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_notice_overlay.z_index = 100
+	_notice_overlay.visible = false
+	_notice_overlay.modulate.a = 0.0
+	_notice_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_notice_overlay)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.45)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_notice_overlay.add_child(dim)
+
+	var panel := PanelContainer.new()
+	panel.name = "Panel"
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	panel.custom_minimum_size = Vector2(300, 0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.18, 0.19, 0.26)
+	panel_style.corner_radius_top_left = 12
+	panel_style.corner_radius_top_right = 12
+	panel_style.corner_radius_bottom_left = 12
+	panel_style.corner_radius_bottom_right = 12
+	panel_style.content_margin_left = 24.0
+	panel_style.content_margin_right = 24.0
+	panel_style.content_margin_top = 20.0
+	panel_style.content_margin_bottom = 20.0
+	panel.add_theme_stylebox_override("panel", panel_style)
+	_notice_overlay.add_child(panel)
+
+	_notice_label = Label.new()
+	_notice_label.name = "NoticeLabel"
+	_notice_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notice_label.add_theme_font_size_override("font_size", 18)
+	panel.add_child(_notice_label)
+
+
+## 弹出一条提示：渐入 → 保持 → 渐出，共约 1 秒。
+func _show_notice(text: String) -> void:
+	_notice_label.text = text
+	_notice_overlay.modulate.a = 0.0
+	_notice_overlay.visible = true
+	var tween := create_tween()
+	tween.tween_property(_notice_overlay, "modulate:a", 1.0, 0.25)
+	tween.tween_interval(0.5)
+	tween.tween_property(_notice_overlay, "modulate:a", 0.0, 0.25)
+	tween.tween_callback(func() -> void: _notice_overlay.visible = false)
 
 
 ## 查看原图：全屏遮罩 + 等比缩放完整原图 + 关闭按钮，点击遮罩或按钮均可关闭。
@@ -368,13 +359,15 @@ func _check_completion() -> void:
 	for piece in _pieces:
 		piece.restore_brightness()
 	puzzle_completed.emit()
-	_completion_dialog.popup_centered()
-	_submit_clear_async()
+	_show_notice("拼图完成")
+	if not _points_awarded:
+		_points_awarded = true
+		_submit_clear_async()
 
 
 ## 通关后异步向服务端提交（服务端负责扣体力、加积分、记录图鉴）。
 func _submit_clear_async() -> void:
-	var res: Dictionary = await PlayerManager.submit_clear(image_id, DIFFICULTY_API[difficulty])
+	var res: Dictionary = await PlayerManager.submit_clear(image_id, PuzzleConfig.DIFFICULTY_API[difficulty])
 	if res.get("success", false):
 		print("通关已提交：", res.get("message", ""))
 	else:
@@ -382,9 +375,11 @@ func _submit_clear_async() -> void:
 
 
 ## 重新开始：只重新打乱，不换图、不换难度。
+## 若本局已获得过积分，则弹提示「无法继续获得积分」。
 func _on_restart_pressed() -> void:
+	if _points_awarded:
+		_show_notice("拼图已完成，拼图成功无法继续获得积分")
 	is_completed = false
-	_completion_dialog.hide()
 	_shuffle_pieces()
 
 

@@ -5,10 +5,12 @@ extends Control
 
 var _name_label: Label
 var _stats_label: Label
+var _difficulty_popup: Control
 
 
 func _ready() -> void:
 	_build_ui()
+	_build_difficulty_popup()
 	_refresh_player_info()
 
 
@@ -54,6 +56,7 @@ func _build_ui() -> void:
 	_add_button(root, "拼图游戏", _on_puzzle_pressed)
 	_add_button(root, "抽奖", _on_lottery_pressed)
 	_add_button(root, "兑换", _on_exchange_pressed)
+	_add_button(root, "仓库", _on_inventory_pressed)
 	_add_button(root, "图鉴", _on_collection_pressed)
 	_add_button(root, "排行榜", _on_leaderboard_pressed)
 	_add_button(root, "商店", _on_shop_pressed)
@@ -66,7 +69,7 @@ func _build_ui() -> void:
 
 	var hint := Label.new()
 	hint.name = "Hint"
-	hint.text = "除「拼图游戏」外，其余为占位入口"
+	#hint.text = "除「拼图游戏」外，其余为占位入口"
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 12)
 	root.add_child(hint)
@@ -99,15 +102,85 @@ func _on_puzzle_pressed() -> void:
 	if PlayerManager.current_data.stamina < PlayerManager.STAMINA_COST_PER_CLEAR:
 		_show_notice("体力不足", "体力不足，无法开始拼图。请稍后恢复体力。")
 		return
+	_difficulty_popup.visible = true
+
+
+## 居中难度选择弹窗（三个难度按钮，选定后进入拼图）。
+func _build_difficulty_popup() -> void:
+	_difficulty_popup = Control.new()
+	_difficulty_popup.name = "DifficultyPopup"
+	_difficulty_popup.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_difficulty_popup.visible = false
+	_difficulty_popup.z_index = 100
+	add_child(_difficulty_popup)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_difficulty_popup.add_child(dim)
+
+	var panel := PanelContainer.new()
+	panel.name = "Panel"
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	panel.custom_minimum_size = Vector2(260, 0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.18, 0.19, 0.26)
+	panel_style.corner_radius_top_left = 12
+	panel_style.corner_radius_top_right = 12
+	panel_style.corner_radius_bottom_left = 12
+	panel_style.corner_radius_bottom_right = 12
+	panel_style.content_margin_left = 24.0
+	panel_style.content_margin_right = 24.0
+	panel_style.content_margin_top = 20.0
+	panel_style.content_margin_bottom = 20.0
+	panel.add_theme_stylebox_override("panel", panel_style)
+	_difficulty_popup.add_child(panel)
+
+	var box := VBoxContainer.new()
+	box.name = "Box"
+	box.add_theme_constant_override("separation", 12)
+	panel.add_child(box)
+
+	var title := Label.new()
+	title.name = "Title"
+	title.text = "选择难度"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 22)
+	box.add_child(title)
+
+	for diff: int in range(PuzzleConfig.DIFFICULTY_NAMES.size()):
+		var btn := Button.new()
+		btn.name = "DifficultyButton%d" % diff
+		btn.text = PuzzleConfig.DIFFICULTY_NAMES[diff]
+		btn.pressed.connect(_on_difficulty_selected.bind(diff))
+		box.add_child(btn)
+
+	var cancel := Button.new()
+	cancel.name = "CancelButton"
+	cancel.text = "取消"
+	cancel.pressed.connect(func() -> void: _difficulty_popup.visible = false)
+	box.add_child(cancel)
+
+
+func _on_difficulty_selected(diff: int) -> void:
+	PlayerManager.selected_puzzle_difficulty = diff
+	_difficulty_popup.visible = false
 	get_tree().change_scene_to_file("res://scenes/puzzle/puzzle_game.tscn")
 
 
 func _on_lottery_pressed() -> void:
-	_show_placeholder("抽奖")
+	get_tree().change_scene_to_file("res://scenes/ui/lottery/lottery_scene.tscn")
 
 
 func _on_exchange_pressed() -> void:
 	_show_placeholder("兑换")
+
+
+func _on_inventory_pressed() -> void:
+	get_tree().change_scene_to_file("res://scenes/ui/inventory/inventory_scene.tscn")
 
 
 func _on_collection_pressed() -> void:

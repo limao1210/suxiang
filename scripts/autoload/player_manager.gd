@@ -17,6 +17,9 @@ signal image_cleared(image_id: int)
 ## 每次通关消耗的体力（与服务端一致）。
 const STAMINA_COST_PER_CLEAR: int = 1
 
+## 主界面选择的拼图难度（0=简单 1=普通 2=困难，对应 PuzzleConfig.Difficulty）。
+var selected_puzzle_difficulty: int = 0
+
 var current_data: PlayerData = PlayerData.new()
 
 var api: ApiClient
@@ -83,13 +86,24 @@ func submit_clear(image_id: int, difficulty: String) -> Dictionary:
 	return res
 
 
-func draw_lottery(cost: int) -> Dictionary:
-	var res := await api.draw_lottery(cost)
+func draw_lottery(times: int) -> Dictionary:
+	var res := await api.draw_lottery(times)
 	if res.get("success", false):
-		current_data.from_dict(res["data"])
-		player_data_updated.emit()
-		_emit_stat_signals()
+		update_from_server(res["data"].get("player", {}))
 	return res
+
+
+func get_lottery_pool() -> Dictionary:
+	return await api.get_lottery_pool()
+
+
+## 用服务端返回的玩家数据更新本地数据并广播信号。
+func update_from_server(player_data: Dictionary) -> void:
+	if player_data.is_empty():
+		return
+	current_data.from_dict(player_data)
+	player_data_updated.emit()
+	_emit_stat_signals()
 
 
 func exchange_item(item_id: String, currency_type: String, amount: int) -> Dictionary:
@@ -152,6 +166,21 @@ func get_collection() -> Dictionary:
 
 func get_gallery() -> Dictionary:
 	return await api.get_gallery()
+
+
+## 获取仓库数据（货币 + 道具列表）。
+func get_inventory() -> Dictionary:
+	return await api.get_inventory()
+
+
+## 使用仓库道具：成功则同步本地道具数量并广播 items_changed。
+func use_inventory_item(item_id: String, amount: int) -> Dictionary:
+	var res := await api.use_inventory_item(item_id, amount)
+	if res.get("success", false):
+		var cur := int(current_data.items.get(item_id, 0))
+		current_data.items[item_id] = maxi(0, cur - amount)
+		items_changed.emit()
+	return res
 
 
 func get_leaderboard(limit: int = 50, offset: int = 0) -> Dictionary:

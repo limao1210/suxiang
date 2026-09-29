@@ -72,16 +72,24 @@ const TABLE_SQL = [
   `CREATE TABLE IF NOT EXISTS item_definitions (
     item_id VARCHAR(50) PRIMARY KEY,
     item_name VARCHAR(50) NOT NULL,
+    description VARCHAR(255) DEFAULT '',
     currency_type ENUM('S','A','B') NOT NULL,
     price INT NOT NULL,
-    description VARCHAR(255)
+    icon_type ENUM('text','texture') NOT NULL DEFAULT 'text',
+    icon_char VARCHAR(10) DEFAULT '?',
+    icon_url VARCHAR(255) DEFAULT '',
+    icon_color VARCHAR(20) DEFAULT '#FFFFFF',
+    sort_order INT NOT NULL DEFAULT 0,
+    is_active TINYINT(1) NOT NULL DEFAULT 1
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS lottery_logs (
     id INT AUTO_INCREMENT PRIMARY KEY,
     player_id VARCHAR(36) NOT NULL,
-    reward_type VARCHAR(10) NOT NULL,
-    reward_amount INT NOT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    draw_times INT NOT NULL,
+    cost_points INT NOT NULL,
+    results_json JSON NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS puzzle_images (
     image_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -96,12 +104,14 @@ const TABLE_SQL = [
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
-/** 默认道具定义。 */
+/** 默认道具定义：[item_id, item_name, currency_type, price, description, icon_type, icon_char, icon_color, sort_order]。 */
 const DEFAULT_ITEMS = [
-  ["hint", "提示道具", "B", 10, "查看一块碎片的位置"],
-  ["shuffle", "洗牌道具", "B", 15, "重新打乱当前碎片"],
-  ["extra_stamina", "体力药水", "A", 20, "恢复 10 点体力"],
-  ["rare_box", "稀有宝箱", "S", 50, "随机获得稀有奖励"],
+  ["hint", "提示道具", "B", 10, "查看一块碎片的位置", "text", "提", "#66CCFF", 1],
+  ["shuffle", "洗牌道具", "B", 15, "重新打乱当前碎片", "text", "洗", "#42A5F5", 2],
+  ["extra_stamina", "体力药水", "A", 20, "恢复 10 点体力", "text", "体", "#66BB6A", 3],
+  ["rare_box", "稀有宝箱", "S", 50, "随机获得稀有奖励", "text", "宝", "#FFD700", 4],
+  ["grand_1", "奖品1", "S", 0, "抽奖大奖道具", "text", "奖1", "#FFAA00", 5],
+  ["grand_2", "奖品2", "S", 0, "抽奖大奖道具", "text", "奖2", "#FF7043", 6],
 ];
 
 /** 默认图鉴图片数据（image_id 与客户端拼图 IMAGE_IDS 对应）。 */
@@ -146,15 +156,52 @@ async function seedTestPlayers() {
   console.log("[db] 测试玩家数据检查完成");
 }
 
-/** 建库 + 建表 + 插入默认道具与图鉴数据。 */
+/** 迁移旧表结构（旧版 lottery_logs 含 reward_type/reward_amount，已废弃）。 */
+async function migrateLegacyTables() {
+  const [rows] = await pool.query(
+    "SELECT COUNT(*) AS cnt FROM information_schema.COLUMNS WHERE table_schema = ? AND table_name = 'lottery_logs' AND column_name = 'reward_type'",
+    [DB_NAME]
+  );
+  if (rows[0].cnt > 0) {
+    await pool.query("DROP TABLE lottery_logs");
+    console.log("[db] 已删除旧版 lottery_logs 表");
+  }
+}
+
+/** 补齐 item_definitions 缺失的展示字段（不覆盖已有数据，只补默认值）。 */
+async function ensureItemDefinitionColumns() {
+  const [cols] = await pool.query(
+    "SELECT column_name FROM information_schema.COLUMNS WHERE table_schema = ? AND table_name = 'item_definitions'",
+    [DB_NAME]
+  );
+  const existing = new Set(cols.map((c) => String(c.column_name).toLowerCase()));
+  const addColumns = [
+    ["icon_type", "ENUM('text','texture') NOT NULL DEFAULT 'text'"],
+    ["icon_char", "VARCHAR(10) DEFAULT '?'"],
+    ["icon_url", "VARCHAR(255) DEFAULT ''"],
+    ["icon_color", "VARCHAR(20) DEFAULT '#FFFFFF'"],
+    ["sort_order", "INT NOT NULL DEFAULT 0"],
+    ["is_active", "TINYINT(1) NOT NULL DEFAULT 1"],
+  ];
+  for (const [name, definition] of addColumns) {
+    if (!existing.has(name)) {
+      await pool.query("ALTER TABLE item_definitions ADD COLUMN " + name + " " + definition);
+      console.log("[db] item_definitions 已补齐字段 " + name);
+    }
+  }
+}
+
+/** 建库 + 建表 + 补齐字段 + 插入默认道具与图鉴数据。 */
 async function initDatabase() {
   await createDatabaseIfNotExists();
+  await migrateLegacyTables();
   for (const sql of TABLE_SQL) {
     await pool.query(sql);
   }
+  await ensureItemDefinitionColumns();
   for (const it of DEFAULT_ITEMS) {
     await pool.query(
-      "INSERT IGNORE INTO item_definitions (item_id, item_name, currency_type, price, description) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO item_definitions (item_id, item_name, currency_type, price, description, icon_type, icon_char, icon_color, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE item_name = VALUES(item_name), description = VALUES(description), icon_type = VALUES(icon_type), icon_char = VALUES(icon_char), icon_color = VALUES(icon_color), sort_order = VALUES(sort_order)",
       it
     );
   }

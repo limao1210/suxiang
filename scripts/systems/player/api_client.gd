@@ -60,8 +60,12 @@ func submit_clear(image_id: int, difficulty: String) -> Dictionary:
 	return await _request(HTTPClient.METHOD_POST, "/clear", {"image_id": image_id, "difficulty": difficulty})
 
 
-func draw_lottery(cost: int) -> Dictionary:
-	return await _request(HTTPClient.METHOD_POST, "/lottery", {"cost": cost})
+func draw_lottery(times: int) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/lottery/draw", {"times": times})
+
+
+func get_lottery_pool() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/lottery/pool")
 
 
 func exchange_item(item_id: String, currency_type: String, amount: int) -> Dictionary:
@@ -70,6 +74,14 @@ func exchange_item(item_id: String, currency_type: String, amount: int) -> Dicti
 
 func use_item(item_id: String, amount: int) -> Dictionary:
 	return await _request(HTTPClient.METHOD_POST, "/use-item", {"item_id": item_id, "amount": amount})
+
+
+func get_inventory() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/inventory")
+
+
+func use_inventory_item(item_id: String, amount: int) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/inventory/use", {"item_id": item_id, "amount": amount})
 
 
 func consume_stamina(amount: int) -> Dictionary:

@@ -25,6 +25,8 @@ app.use((req, res, next) => {
 app.use("/images", express.static(path.join(__dirname, "..", "public", "images")));
 app.use("/thumbs", express.static(path.join(__dirname, "..", "public", "thumbs")));
 app.use("/avatars", express.static(path.join(__dirname, "..", "public", "avatars")));
+app.use("/prize_icons", express.static(path.join(__dirname, "..", "public", "prize_icons")));
+app.use("/item_icons", express.static(path.join(__dirname, "..", "public", "item_icons")));
 
 app.use("/api", routes);
 
