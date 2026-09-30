@@ -183,6 +183,83 @@ func use_inventory_item(item_id: String, amount: int) -> Dictionary:
 	return res
 
 
+## 获取兑换配置（三种货币 + S/A/B 三分区兑换项）。
+func get_exchange() -> Dictionary:
+	return await api.get_exchange()
+
+
+## 执行兑换：成功则同步本地货币与道具数量并广播。
+func execute_exchange(exchange_id: String, times: int) -> Dictionary:
+	var res := await api.execute_exchange(exchange_id, times)
+	if res.get("success", false):
+		var data: Dictionary = res["data"]
+		var currencies: Dictionary = data.get("currencies", {})
+		current_data.currency_s = int(currencies.get("currency_s", current_data.currency_s))
+		current_data.currency_a = int(currencies.get("currency_a", current_data.currency_a))
+		current_data.currency_b = int(currencies.get("currency_b", current_data.currency_b))
+		var result: Dictionary = res.get("result", {})
+		if result.get("reward_type", "") == "item":
+			var item_id := str(result.get("reward_item_id", ""))
+			var amount := int(result.get("reward_amount", 1))
+			current_data.items[item_id] = int(current_data.items.get(item_id, 0)) + amount
+			items_changed.emit()
+		currency_changed.emit()
+	return res
+
+
+## 获取商店（点券 + 礼包列表）。
+func get_shop() -> Dictionary:
+	return await api.get_shop()
+
+
+## 领取免费礼包：成功则用服务端返回数据刷新本地点券与物品。
+func claim_free_package() -> Dictionary:
+	var res := await api.claim_free_package()
+	if res.get("success", false):
+		_sync_shop_result(res)
+	return res
+
+
+## 购买点券礼包：成功则刷新本地点券与物品。
+func buy_coupon_package(package_id: String) -> Dictionary:
+	var res := await api.buy_coupon_package(package_id)
+	if res.get("success", false):
+		_sync_shop_result(res)
+	return res
+
+
+## 购买人民币礼包（开发阶段模拟支付）：成功则刷新本地点券与物品。
+func buy_rmb_package(package_id: String) -> Dictionary:
+	var res := await api.buy_rmb_package(package_id)
+	if res.get("success", false):
+		_sync_shop_result(res)
+	return res
+
+
+## 使用跳过卡：直接完成拼图（服务端扣体力 + 扣跳过卡 + 发积分）。
+func use_skip_card(image_id: int, difficulty: String) -> Dictionary:
+	var res := await api.use_skip_card(image_id, difficulty)
+	if res.get("success", false):
+		current_data.from_dict(res["data"])
+		player_data_updated.emit()
+		_emit_stat_signals()
+		image_cleared.emit(image_id)
+	return res
+
+
+## 商店购买/领取成功后，用服务端返回数据同步本地状态。
+func _sync_shop_result(res: Dictionary) -> void:
+	var data: Dictionary = res["data"]
+	# 点券数量同步
+	current_data.coupon_count = int(data.get("coupon_count", current_data.coupon_count))
+	# 通过拉取完整玩家数据同步体力与道具（商店发奖会影响体力/跳过卡）
+	var me := await api.get_me()
+	if me.get("success", false):
+		current_data.from_dict(me["data"])
+	player_data_updated.emit()
+	_emit_stat_signals()
+
+
 func get_leaderboard(limit: int = 50, offset: int = 0) -> Dictionary:
 	return await api.get_leaderboard(limit, offset)
 

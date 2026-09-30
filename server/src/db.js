@@ -82,6 +82,24 @@ const TABLE_SQL = [
     sort_order INT NOT NULL DEFAULT 0,
     is_active TINYINT(1) NOT NULL DEFAULT 1
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS exchange_definitions (
+    exchange_id VARCHAR(50) PRIMARY KEY,
+    zone ENUM('S','A','B') NOT NULL,
+    title VARCHAR(50) NOT NULL,
+    description VARCHAR(255) DEFAULT '',
+    cost_currency ENUM('S','A','B') NOT NULL,
+    cost_amount INT NOT NULL DEFAULT 1,
+    reward_type ENUM('currency','item') NOT NULL,
+    reward_currency ENUM('S','A','B') NULL,
+    reward_item_id VARCHAR(50) NULL,
+    reward_amount INT NOT NULL DEFAULT 1,
+    icon_type ENUM('text','texture') NOT NULL DEFAULT 'text',
+    icon_char VARCHAR(10) DEFAULT '?',
+    icon_url VARCHAR(255) DEFAULT '',
+    icon_color VARCHAR(20) DEFAULT '#FFFFFF',
+    sort_order INT NOT NULL DEFAULT 0,
+    is_active TINYINT(1) NOT NULL DEFAULT 1
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS lottery_logs (
     id INT AUTO_INCREMENT PRIMARY KEY,
     player_id VARCHAR(36) NOT NULL,
@@ -89,6 +107,40 @@ const TABLE_SQL = [
     cost_points INT NOT NULL,
     results_json JSON NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS player_lottery_counters (
+    player_id VARCHAR(36) PRIMARY KEY,
+    total_draws INT NOT NULL DEFAULT 0,
+    draws_since_last_a INT NOT NULL DEFAULT 0,
+    draws_since_last_s INT NOT NULL DEFAULT 0,
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS exchange_logs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    player_id VARCHAR(36) NOT NULL,
+    exchange_id VARCHAR(50) NOT NULL,
+    times INT NOT NULL DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS shop_purchase_logs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    player_id VARCHAR(36) NOT NULL,
+    package_id VARCHAR(50) NOT NULL,
+    price_type ENUM('coupon','rmb','free') NOT NULL,
+    price_amount INT NOT NULL DEFAULT 0,
+    items_json JSON NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS shop_daily_limits (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    player_id VARCHAR(36) NOT NULL,
+    package_id VARCHAR(50) NOT NULL,
+    purchase_date DATE NOT NULL,
+    purchase_count INT NOT NULL DEFAULT 0,
+    UNIQUE KEY uk_player_package_date (player_id, package_id, purchase_date),
     FOREIGN KEY (player_id) REFERENCES players(player_id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS puzzle_images (
@@ -112,6 +164,22 @@ const DEFAULT_ITEMS = [
   ["rare_box", "稀有宝箱", "S", 50, "随机获得稀有奖励", "text", "宝", "#FFD700", 4],
   ["grand_1", "奖品1", "S", 0, "抽奖大奖道具", "text", "奖1", "#FFAA00", 5],
   ["grand_2", "奖品2", "S", 0, "抽奖大奖道具", "text", "奖2", "#FF7043", 6],
+  ["grand_3", "奖品3", "S", 0, "兑换大奖道具", "text", "奖3", "#66CCFF", 7],
+  ["skip_card", "跳过卡", "B", 0, "直接完成当前拼图（仍需消耗体力）", "text", "跳", "#00E676", 8],
+];
+
+/**
+ * 默认兑换配置：[exchange_id, zone, title, description, cost_currency, cost_amount,
+ *                reward_type, reward_currency, reward_item_id, reward_amount,
+ *                icon_type, icon_char, icon_color, sort_order]。
+ * 只允许向下兑换（S→A、A→B），禁止向上兑换；另有货币兑换道具（S→奖1、A→奖2、B→奖3）。
+ */
+const DEFAULT_EXCHANGES = [
+  ["s_to_a", "S", "S兑换A", "1个S级货币兑换10个A级货币", "S", 1, "currency", "A", null, 10, "text", "S→A", "#FFD700", 1],
+  ["a_to_b", "A", "A兑换B", "1个A级货币兑换10个B级货币", "A", 1, "currency", "B", null, 10, "text", "A→B", "#C77DFF", 1],
+  ["s_grand_1", "S", "S兑换奖1", "消耗1个S级货币兑换奖1", "S", 1, "item", null, "grand_1", 1, "text", "奖1", "#FF5500", 2],
+  ["a_grand_2", "A", "A兑换奖2", "消耗1个A级货币兑换奖2", "A", 1, "item", null, "grand_2", 1, "text", "奖2", "#FF8800", 2],
+  ["b_grand_3", "B", "B兑换奖3", "消耗1个B级货币兑换奖3", "B", 1, "item", null, "grand_3", 1, "text", "奖3", "#66CCFF", 2],
 ];
 
 /** 默认图鉴图片数据（image_id 与客户端拼图 IMAGE_IDS 对应）。 */
@@ -170,11 +238,6 @@ async function migrateLegacyTables() {
 
 /** 补齐 item_definitions 缺失的展示字段（不覆盖已有数据，只补默认值）。 */
 async function ensureItemDefinitionColumns() {
-  const [cols] = await pool.query(
-    "SELECT column_name FROM information_schema.COLUMNS WHERE table_schema = ? AND table_name = 'item_definitions'",
-    [DB_NAME]
-  );
-  const existing = new Set(cols.map((c) => String(c.column_name).toLowerCase()));
   const addColumns = [
     ["icon_type", "ENUM('text','texture') NOT NULL DEFAULT 'text'"],
     ["icon_char", "VARCHAR(10) DEFAULT '?'"],
@@ -184,7 +247,13 @@ async function ensureItemDefinitionColumns() {
     ["is_active", "TINYINT(1) NOT NULL DEFAULT 1"],
   ];
   for (const [name, definition] of addColumns) {
-    if (!existing.has(name)) {
+    // 在 SQL 里判断列是否存在（MySQL 字符串比较不区分大小写，结果确定），
+    // 避免依赖 JS 行对象键名的大小写（mysql2 可能返回大写 COLUMN_NAME）。
+    const [rows] = await pool.query(
+      "SELECT COUNT(*) AS cnt FROM information_schema.COLUMNS WHERE table_schema = ? AND table_name = 'item_definitions' AND column_name = ?",
+      [DB_NAME, name]
+    );
+    if (rows[0].cnt === 0) {
       await pool.query("ALTER TABLE item_definitions ADD COLUMN " + name + " " + definition);
       console.log("[db] item_definitions 已补齐字段 " + name);
     }
@@ -203,6 +272,12 @@ async function initDatabase() {
     await pool.query(
       "INSERT INTO item_definitions (item_id, item_name, currency_type, price, description, icon_type, icon_char, icon_color, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE item_name = VALUES(item_name), description = VALUES(description), icon_type = VALUES(icon_type), icon_char = VALUES(icon_char), icon_color = VALUES(icon_color), sort_order = VALUES(sort_order)",
       it
+    );
+  }
+  for (const ex of DEFAULT_EXCHANGES) {
+    await pool.query(
+      "INSERT IGNORE INTO exchange_definitions (exchange_id, zone, title, description, cost_currency, cost_amount, reward_type, reward_currency, reward_item_id, reward_amount, icon_type, icon_char, icon_color, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ex
     );
   }
   for (const img of DEFAULT_IMAGES) {

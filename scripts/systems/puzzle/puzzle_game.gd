@@ -193,6 +193,12 @@ func _build_buttons() -> void:
 	_show_image_button.pressed.connect(_on_show_image_pressed)
 	buttons.add_child(_show_image_button)
 
+	var skip_card_button := Button.new()
+	skip_card_button.name = "SkipCardButton"
+	skip_card_button.text = "跳过卡"
+	skip_card_button.pressed.connect(_on_skip_card_pressed)
+	buttons.add_child(skip_card_button)
+
 
 ## 居中计时提示弹窗（全屏遮罩 + 居中面板 + 文本），渐入渐出、无需点击确定。
 func _build_notice_overlay() -> void:
@@ -396,3 +402,22 @@ func _on_complete_pressed() -> void:
 
 func _on_show_image_pressed() -> void:
 	_preview_overlay.show()
+
+
+## 使用跳过卡：直接完成当前拼图（服务端校验体力、扣跳过卡、扣体力、发积分）。
+func _on_skip_card_pressed() -> void:
+	if is_completed:
+		return
+	var res := await PlayerManager.use_skip_card(image_id, PuzzleConfig.DIFFICULTY_API[difficulty])
+	if res.get("success", false):
+		# 直接归位完成，标记本局已获得积分（重新打乱不再加分）
+		_points_awarded = true
+		is_completed = true
+		for piece in _pieces:
+			piece.current_slot = piece.correct_index
+			piece.apply_position()
+			piece.restore_brightness()
+		puzzle_completed.emit()
+		_show_notice(str(res.get("message", "使用跳过卡成功")))
+	else:
+		_show_notice(str(res.get("message", "使用跳过卡失败")))

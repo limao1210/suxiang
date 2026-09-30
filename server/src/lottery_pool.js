@@ -16,9 +16,9 @@ const DEFAULT_POOL = {
   version: 2,
   updated_at: "",
   prizes: [
-    { prize_id: "currency_s", type: "currency", currency_type: "S", display_name: "S级货币", icon_type: "text", icon_char: "S", icon_url: "", icon_color: "#FFD700", amount: 1, weight: 5, enabled: true },
-    { prize_id: "currency_a", type: "currency", currency_type: "A", display_name: "A级货币", icon_type: "text", icon_char: "A", icon_url: "", icon_color: "#B388FF", amount: 1, weight: 20, enabled: true },
-    { prize_id: "currency_b", type: "currency", currency_type: "B", display_name: "B级货币", icon_type: "text", icon_char: "B", icon_url: "", icon_color: "#64B5F6", amount: 1, weight: 75, enabled: true },
+    { prize_id: "currency_s", type: "currency", currency_type: "S", display_name: "S级货币", icon_type: "text", icon_char: "S", icon_url: "", icon_color: "#FFD700", amount: 1, weight: 1, enabled: true },
+    { prize_id: "currency_a", type: "currency", currency_type: "A", display_name: "A级货币", icon_type: "text", icon_char: "A", icon_url: "", icon_color: "#B388FF", amount: 1, weight: 30, enabled: true },
+    { prize_id: "currency_b", type: "currency", currency_type: "B", display_name: "B级货币", icon_type: "text", icon_char: "B", icon_url: "", icon_color: "#64B5F6", amount: 1, weight: 270, enabled: true },
     { prize_id: "grand_1", type: "item", item_id: "grand_1", display_name: "奖品1", icon_type: "text", icon_char: "奖1", icon_url: "", icon_color: "#FF7043", amount: 1, weight: 1, enabled: true },
     { prize_id: "grand_2", type: "item", item_id: "grand_2", display_name: "奖品2", icon_type: "text", icon_char: "奖2", icon_url: "", icon_color: "#FF7043", amount: 1, weight: 1, enabled: true },
   ],

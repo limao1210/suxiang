@@ -7,6 +7,7 @@ const crypto = require("crypto");
 const { pool } = require("./db");
 const { hashPassword, verifyPassword, signToken, authMiddleware } = require("./auth");
 const { initLotteryPool, drawOnePrize } = require("./lottery_pool");
+const { initShopPackages, grantItems, loadShopPackages, saveShopPackages } = require("./shop_packages");
 
 const router = express.Router();
 
@@ -17,8 +18,18 @@ const DIFFICULTY_POINTS = { easy: 1, normal: 2, hard: 3 };
 /** 货币类型 -> 玩家表字段名 的白名单映射（避免拼接注入）。 */
 const CURRENCY_COLUMNS = { S: "currency_s", A: "currency_a", B: "currency_b" };
 
+/** 货币等级（用于兑换方向校验：只允许向下兑换 S→A、A→B）。 */
+const CURRENCY_RANK = { S: 3, A: 2, B: 1 };
+
 /** 抽奖奖池（启动时读取并合并 lottery_pool.json）。 */
 const lotteryPool = initLotteryPool();
+
+/** 商店礼包（启动时读取并合并 shop_packages.json，可热重载）。 */
+let shopPackages = initShopPackages();
+
+/** 保底阈值：每 30 抽必出 A，每 300 抽必出 S。 */
+const PITY_A_DRAWS = 30;
+const PITY_S_DRAWS = 300;
 
 /** 把奖品转成返回给客户端的结构（icon_url 拼完整 URL）。 */
 function toPrizeDto(prize, baseUrl) {
@@ -34,6 +45,62 @@ function toPrizeDto(prize, baseUrl) {
     icon_color: prize.icon_color || "#FFFFFF",
     amount: prize.amount || 1,
   };
+}
+
+/** 从奖池中按货币类型找奖品（保底用）。 */
+function findPrizeByCurrency(pool, currencyType) {
+  return (
+    pool.prizes.find(
+      (p) => p.enabled && p.type === "currency" && p.currency_type === currencyType && Number(p.weight) > 0
+    ) || null
+  );
+}
+
+/** 从候选奖品中按权重随机抽一个。 */
+function weightedPick(candidates) {
+  let total = 0;
+  for (const p of candidates) total += Number(p.weight) || 0;
+  let roll = Math.random() * total;
+  for (const p of candidates) {
+    roll -= Number(p.weight) || 0;
+    if (roll < 0) return p;
+  }
+  return candidates[candidates.length - 1];
+}
+
+/** 判断奖品是否为 S 级货币。 */
+function isS(prize) {
+  return prize.type === "currency" && prize.currency_type === "S";
+}
+
+/** 判断奖品是否为 A 级货币。 */
+function isA(prize) {
+  return prize.type === "currency" && prize.currency_type === "A";
+}
+
+/**
+ * 带保底的单次抽奖：权重随机 + 兜底。
+ * counters 为 { draws_since_last_a, draws_since_last_s }，本函数只读。
+ * 返回 { prize, forced }，forced 为 's' | 'a' | null。
+ */
+function drawWithPity(pool, counters) {
+  // 300 抽保底：强制 S
+  if (counters.draws_since_last_s >= PITY_S_DRAWS - 1) {
+    const s = findPrizeByCurrency(pool, "S");
+    if (s) return { prize: s, forced: "s" };
+  }
+  // 30 抽保底：若前面 29 抽没 A，本抽强制 A 或 S（S 概率照算，不计算其他道具）
+  if (counters.draws_since_last_a >= PITY_A_DRAWS - 1) {
+    const s = findPrizeByCurrency(pool, "S");
+    const a = findPrizeByCurrency(pool, "A");
+    const candidates = [s, a].filter(Boolean);
+    if (candidates.length > 0) {
+      const chosen = weightedPick(candidates);
+      return { prize: chosen, forced: chosen.currency_type === "S" ? "s" : "a" };
+    }
+  }
+  // 正常权重随机
+  return { prize: drawOnePrize(pool), forced: null };
 }
 
 /** 查询某个玩家的完整数据（含道具、已通关图片）。 */
@@ -122,6 +189,8 @@ router.get("/player/me", authMiddleware, async (req, res) => {
 router.post("/clear", authMiddleware, async (req, res) => {
   const imageId = Number(req.body.image_id);
   const difficulty = String(req.body.difficulty || "easy");
+  const useSkipCard =
+    req.body.use_skip_card === true || req.body.use_skip_card === 1 || req.body.use_skip_card === "true";
   const points = DIFFICULTY_POINTS[difficulty];
   if (!Number.isInteger(imageId) || imageId <= 0) {
     return res.json({ success: false, message: "图片 ID 无效", code: "INVALID_IMAGE" });
@@ -132,10 +201,30 @@ router.post("/clear", authMiddleware, async (req, res) => {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    const [rows] = await conn.query("SELECT player_id FROM players WHERE player_id = ? FOR UPDATE", [req.player_id]);
+    const [rows] = await conn.query("SELECT * FROM players WHERE player_id = ? FOR UPDATE", [req.player_id]);
     if (rows.length === 0) {
       await conn.rollback();
       return res.json({ success: false, message: "玩家不存在", code: "PLAYER_NOT_FOUND" });
+    }
+    const player = rows[0];
+    // 使用跳过卡：仍需判断体力是否足够，且需持有跳过卡（跳过卡只代替过程，不代替体力）
+    if (useSkipCard) {
+      if (player.stamina < STAMINA_COST_PER_CLEAR) {
+        await conn.rollback();
+        return res.json({ success: false, message: "体力不足，无法使用跳过卡", code: "NOT_ENOUGH_STAMINA" });
+      }
+      const [skipRows] = await conn.query(
+        "SELECT quantity FROM player_items WHERE player_id = ? AND item_id = 'skip_card' FOR UPDATE",
+        [req.player_id]
+      );
+      if (skipRows.length === 0 || skipRows[0].quantity < 1) {
+        await conn.rollback();
+        return res.json({ success: false, message: "跳过卡不足", code: "NOT_ENOUGH_SKIP_CARD" });
+      }
+      await conn.query(
+        "UPDATE player_items SET quantity = quantity - 1 WHERE player_id = ? AND item_id = 'skip_card'",
+        [req.player_id]
+      );
     }
     // 记录图鉴（同一图片只记录一次，用于图鉴收集）
     let firstClear = false;
@@ -165,7 +254,9 @@ router.post("/clear", authMiddleware, async (req, res) => {
     res.json({
       success: true,
       data,
-      message: firstClear ? "通关成功，获得 " + points + " 积分，已收录图鉴" : "通关成功，获得 " + points + " 积分",
+      message: firstClear
+        ? "通关成功，获得 " + points + " 积分，已收录图鉴"
+        : "通关成功，获得 " + points + " 积分",
     });
   } catch (e) {
     await conn.rollback();
@@ -205,11 +296,25 @@ router.post("/lottery/draw", authMiddleware, async (req, res) => {
       cost,
       req.player_id,
     ]);
+    // 读取保底计数器（不存在则初始化，并用行锁避免并发超扣）
+    await conn.query(
+      "INSERT IGNORE INTO player_lottery_counters (player_id, total_draws, draws_since_last_a, draws_since_last_s) VALUES (?, 0, 0, 0)",
+      [req.player_id]
+    );
+    const [counterRows] = await conn.query(
+      "SELECT total_draws, draws_since_last_a, draws_since_last_s FROM player_lottery_counters WHERE player_id = ? FOR UPDATE",
+      [req.player_id]
+    );
+    const counters = {
+      total_draws: Number(counterRows[0].total_draws) || 0,
+      draws_since_last_a: Number(counterRows[0].draws_since_last_a) || 0,
+      draws_since_last_s: Number(counterRows[0].draws_since_last_s) || 0,
+    };
     const baseUrl = req.protocol + "://" + req.get("host");
     const results = [];
     const logResults = [];
     for (let i = 0; i < times; i++) {
-      const prize = drawOnePrize(lotteryPool);
+      const { prize } = drawWithPity(lotteryPool, counters);
       if (!prize) {
         await conn.rollback();
         return res.json({ success: false, message: "奖池配置错误", code: "LOTTERY_POOL_ERROR" });
@@ -231,7 +336,22 @@ router.post("/lottery/draw", authMiddleware, async (req, res) => {
       }
       results.push(toPrizeDto(prize, baseUrl));
       logResults.push({ prize_id: prize.prize_id, amount: prize.amount });
+      // 更新保底计数器：出 S 全清零；出 A 只清 A 计数
+      counters.total_draws += 1;
+      counters.draws_since_last_a += 1;
+      counters.draws_since_last_s += 1;
+      if (isS(prize)) {
+        counters.draws_since_last_a = 0;
+        counters.draws_since_last_s = 0;
+      } else if (isA(prize)) {
+        counters.draws_since_last_a = 0;
+      }
     }
+    // 写回计数器
+    await conn.query(
+      "UPDATE player_lottery_counters SET total_draws = ?, draws_since_last_a = ?, draws_since_last_s = ? WHERE player_id = ?",
+      [counters.total_draws, counters.draws_since_last_a, counters.draws_since_last_s, req.player_id]
+    );
     // 写日志（只存 prize_id + amount）
     await conn.query(
       "INSERT INTO lottery_logs (player_id, draw_times, cost_points, results_json) VALUES (?, ?, ?, ?)",
@@ -582,6 +702,295 @@ router.post("/inventory/use", authMiddleware, async (req, res) => {
   } finally {
     conn.release();
   }
+});
+
+/** 查询玩家兑换数据（三种货币 + 三分区兑换项），icon_url 拼完整 URL。 */
+async function getExchangeData(playerId, baseUrl) {
+  const [players] = await pool.query(
+    "SELECT currency_s, currency_a, currency_b FROM players WHERE player_id = ?",
+    [playerId]
+  );
+  const currencies = { currency_s: 0, currency_a: 0, currency_b: 0 };
+  if (players.length > 0) {
+    currencies.currency_s = players[0].currency_s;
+    currencies.currency_a = players[0].currency_a;
+    currencies.currency_b = players[0].currency_b;
+  }
+  const [rows] = await pool.query(
+    `SELECT exchange_id, zone, title, description, cost_currency, cost_amount,
+            reward_type, reward_currency, reward_item_id, reward_amount,
+            icon_type, icon_char, icon_url, icon_color
+     FROM exchange_definitions
+     WHERE is_active = 1
+     ORDER BY sort_order ASC, exchange_id ASC`
+  );
+  const toDto = (r) => ({
+    exchange_id: r.exchange_id,
+    zone: r.zone,
+    title: r.title,
+    description: r.description || "",
+    cost_currency: r.cost_currency,
+    cost_amount: r.cost_amount,
+    reward_type: r.reward_type,
+    reward_currency: r.reward_currency,
+    reward_item_id: r.reward_item_id,
+    reward_amount: r.reward_amount,
+    icon_type: r.icon_type,
+    icon_char: r.icon_char,
+    icon_url: r.icon_url ? baseUrl + r.icon_url : "",
+    icon_color: r.icon_color,
+  });
+  const zones = { S: [], A: [], B: [] };
+  for (const r of rows) {
+    if (zones[r.zone]) zones[r.zone].push(toDto(r));
+  }
+  return { currencies, zones };
+}
+
+// 17. 获取兑换配置（三种货币 + S/A/B 三分区兑换项）
+router.get("/exchange", authMiddleware, async (req, res) => {
+  const baseUrl = req.protocol + "://" + req.get("host");
+  const data = await getExchangeData(req.player_id, baseUrl);
+  res.json({ success: true, data });
+});
+
+// 18. 执行兑换（事务 + 行锁；只允许向下兑换 S→A、A→B，禁止向上兑换）
+router.post("/exchange/execute", authMiddleware, async (req, res) => {
+  const exchangeId = String(req.body.exchange_id || "");
+  const times = Number(req.body.times);
+  if (!Number.isInteger(times) || times <= 0 || times > 100) {
+    return res.json({ success: false, message: "兑换次数无效", code: "INVALID_TIMES" });
+  }
+  const [defs] = await pool.query(
+    "SELECT * FROM exchange_definitions WHERE exchange_id = ? AND is_active = 1",
+    [exchangeId]
+  );
+  if (defs.length === 0) {
+    return res.json({ success: false, message: "兑换项不存在", code: "EXCHANGE_NOT_FOUND" });
+  }
+  const def = defs[0];
+  // 方向校验：货币兑换只允许向下（cost 等级 > reward 等级），禁止向上或同级
+  if (def.reward_type === "currency") {
+    const costRank = CURRENCY_RANK[def.cost_currency];
+    const rewardRank = CURRENCY_RANK[def.reward_currency];
+    if (!(costRank !== undefined && rewardRank !== undefined && costRank > rewardRank)) {
+      return res.json({ success: false, message: "不支持向上兑换", code: "INVALID_DIRECTION" });
+    }
+  }
+  const totalCost = def.cost_amount * times;
+  const totalReward = def.reward_amount * times;
+  const costCol = CURRENCY_COLUMNS[def.cost_currency];
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query("SELECT * FROM players WHERE player_id = ? FOR UPDATE", [req.player_id]);
+    if (rows.length === 0) {
+      await conn.rollback();
+      return res.json({ success: false, message: "玩家不存在", code: "PLAYER_NOT_FOUND" });
+    }
+    const player = rows[0];
+    if (costCol && player[costCol] < totalCost) {
+      await conn.rollback();
+      const currencyNames = { S: "S级货币", A: "A级货币", B: "B级货币" };
+      return res.json({
+        success: false,
+        message: (currencyNames[def.cost_currency] || "货币") + "不足",
+        code: "NOT_ENOUGH_CURRENCY",
+      });
+    }
+    // 扣除消耗货币
+    if (costCol) {
+      await conn.query("UPDATE players SET " + costCol + " = " + costCol + " - ? WHERE player_id = ?", [
+        totalCost,
+        req.player_id,
+      ]);
+    }
+    // 发放奖励
+    if (def.reward_type === "currency") {
+      const rewardCol = CURRENCY_COLUMNS[def.reward_currency];
+      if (rewardCol) {
+        await conn.query(
+          "UPDATE players SET " + rewardCol + " = " + rewardCol + " + ? WHERE player_id = ?",
+          [totalReward, req.player_id]
+        );
+      }
+    } else if (def.reward_type === "item") {
+      await conn.query(
+        "INSERT INTO player_items (player_id, item_id, quantity) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE quantity = quantity + ?",
+        [req.player_id, def.reward_item_id, totalReward, totalReward]
+      );
+    }
+    // 写兑换日志
+    await conn.query("INSERT INTO exchange_logs (player_id, exchange_id, times) VALUES (?, ?, ?)", [
+      req.player_id,
+      def.exchange_id,
+      times,
+    ]);
+    await conn.commit();
+    const baseUrl = req.protocol + "://" + req.get("host");
+    const data = await getExchangeData(req.player_id, baseUrl);
+    res.json({
+      success: true,
+      data,
+      message: "兑换成功",
+      result: {
+        exchange_id: def.exchange_id,
+        reward_type: def.reward_type,
+        reward_currency: def.reward_currency,
+        reward_item_id: def.reward_item_id,
+        reward_amount: totalReward,
+      },
+    });
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+});
+
+/** 查询商店数据（点券 + 礼包列表，含每日限购状态），icon_url 拼完整 URL。 */
+async function getShopData(playerId, baseUrl) {
+  const [players] = await pool.query("SELECT coupon_count FROM players WHERE player_id = ?", [playerId]);
+  const couponCount = players.length > 0 ? Number(players[0].coupon_count) : 0;
+  const [limitRows] = await pool.query(
+    "SELECT package_id, purchase_count FROM shop_daily_limits WHERE player_id = ? AND purchase_date = CURDATE()",
+    [playerId]
+  );
+  const purchasedMap = {};
+  for (const r of limitRows) purchasedMap[r.package_id] = Number(r.purchase_count);
+  const packages = shopPackages.packages.map((p) => {
+    const dailyLimit = Number(p.daily_limit) || 0;
+    const purchased = Number(purchasedMap[p.package_id]) || 0;
+    const price = Number(p.price) || 0;
+    const dto = {
+      package_id: p.package_id,
+      title: p.title || "未命名礼包",
+      description: p.description || "",
+      price_type: p.price_type || "coupon",
+      price: price,
+      daily_limit: dailyLimit,
+      purchased_today: purchased,
+      can_buy: dailyLimit === 0 || purchased < dailyLimit,
+      icon_type: p.icon_type || "text",
+      icon_char: p.icon_char || "?",
+      icon_url: p.icon_url ? baseUrl + p.icon_url : "",
+      icon_color: p.icon_color || "#FFFFFF",
+      items: Array.isArray(p.items) ? p.items : [],
+    };
+    if (p.price_type === "coupon") {
+      dto.coupon_enough = couponCount >= price;
+    }
+    if (p.price_type === "free") {
+      dto.can_claim = dailyLimit === 0 || purchased < dailyLimit;
+    }
+    return dto;
+  });
+  return { coupon_count: couponCount, packages };
+}
+
+/** 通用购买/领取处理：free 直接领、coupon 扣点券、rmb 模拟支付直接发。 */
+async function purchasePackage(req, res, expectedPriceType) {
+  let packageId = String(req.body.package_id || "");
+  // 免费礼包固定唯一，客户端 claim-free 不传 package_id 时回退到 free_package
+  if (expectedPriceType === "free" && packageId === "") {
+    packageId = "free_package";
+  }
+  const pkg = shopPackages.packages.find((p) => p.package_id === packageId);
+  if (!pkg) {
+    return res.json({ success: false, message: "礼包不存在", code: "PACKAGE_NOT_FOUND" });
+  }
+  if (pkg.price_type !== expectedPriceType) {
+    return res.json({ success: false, message: "礼包类型不匹配", code: "WRONG_PACKAGE_TYPE" });
+  }
+  const dailyLimit = Number(pkg.daily_limit) || 0;
+  const price = Number(pkg.price) || 0;
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query("SELECT * FROM players WHERE player_id = ? FOR UPDATE", [req.player_id]);
+    if (rows.length === 0) {
+      await conn.rollback();
+      return res.json({ success: false, message: "玩家不存在", code: "PLAYER_NOT_FOUND" });
+    }
+    const player = rows[0];
+    // 每日限购校验
+    const [limitRows] = await conn.query(
+      "SELECT purchase_count FROM shop_daily_limits WHERE player_id = ? AND package_id = ? AND purchase_date = CURDATE()",
+      [req.player_id, packageId]
+    );
+    const purchased = limitRows.length > 0 ? Number(limitRows[0].purchase_count) : 0;
+    if (dailyLimit > 0 && purchased >= dailyLimit) {
+      await conn.rollback();
+      return res.json({ success: false, message: "今日购买次数已达上限", code: "DAILY_LIMIT_REACHED" });
+    }
+    // 扣费：仅点券礼包扣点券；免费/人民币礼包不扣（rmb 开发阶段模拟支付）
+    if (expectedPriceType === "coupon") {
+      if (player.coupon_count < price) {
+        await conn.rollback();
+        return res.json({ success: false, message: "点券不足", code: "NOT_ENOUGH_COUPON" });
+      }
+      await conn.query("UPDATE players SET coupon_count = coupon_count - ? WHERE player_id = ?", [
+        price,
+        req.player_id,
+      ]);
+    }
+    // 发放礼包内容（统一 grantItems，不写死道具类型）
+    await grantItems(conn, req.player_id, pkg.items || []);
+    // 更新每日限购
+    await conn.query(
+      "INSERT INTO shop_daily_limits (player_id, package_id, purchase_date, purchase_count) VALUES (?, ?, CURDATE(), 1) ON DUPLICATE KEY UPDATE purchase_count = purchase_count + 1",
+      [req.player_id, packageId]
+    );
+    // 写购买日志
+    await conn.query(
+      "INSERT INTO shop_purchase_logs (player_id, package_id, price_type, price_amount, items_json) VALUES (?, ?, ?, ?, ?)",
+      [req.player_id, packageId, pkg.price_type, price, JSON.stringify(pkg.items || [])]
+    );
+    await conn.commit();
+    const baseUrl = req.protocol + "://" + req.get("host");
+    const data = await getShopData(req.player_id, baseUrl);
+    res.json({ success: true, data, message: "购买成功" });
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+// 19. 获取商店（点券 + 免费/点券/人民币礼包，含限购状态）
+router.get("/shop", authMiddleware, async (req, res) => {
+  const baseUrl = req.protocol + "://" + req.get("host");
+  const data = await getShopData(req.player_id, baseUrl);
+  res.json({ success: true, data });
+});
+
+// 20. 领取免费礼包
+router.post("/shop/claim-free", authMiddleware, async (req, res) => {
+  await purchasePackage(req, res, "free");
+});
+
+// 21. 购买点券礼包
+router.post("/shop/buy-coupon", authMiddleware, async (req, res) => {
+  await purchasePackage(req, res, "coupon");
+});
+
+// 22. 购买人民币礼包（开发阶段模拟支付，直接发放）
+router.post("/shop/buy-rmb", authMiddleware, async (req, res) => {
+  await purchasePackage(req, res, "rmb");
+});
+
+// 23. 管理员热重载礼包配置（普通客户端不可调用）
+router.post("/admin/shop/reload", (req, res) => {
+  const adminToken = process.env.ADMIN_TOKEN || "admin123";
+  if (req.get("X-Admin-Token") !== adminToken) {
+    return res.json({ success: false, message: "无权限", code: "FORBIDDEN" });
+  }
+  shopPackages = loadShopPackages();
+  saveShopPackages(shopPackages);
+  res.json({ success: true, data: { package_count: shopPackages.packages.length }, message: "礼包配置已重载" });
 });
 
 module.exports = router;

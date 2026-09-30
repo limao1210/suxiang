@@ -84,6 +84,34 @@ func use_inventory_item(item_id: String, amount: int) -> Dictionary:
 	return await _request(HTTPClient.METHOD_POST, "/inventory/use", {"item_id": item_id, "amount": amount})
 
 
+func get_exchange() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/exchange")
+
+
+func execute_exchange(exchange_id: String, times: int) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/exchange/execute", {"exchange_id": exchange_id, "times": times})
+
+
+func get_shop() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/shop")
+
+
+func claim_free_package() -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/shop/claim-free", {})
+
+
+func buy_coupon_package(package_id: String) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/shop/buy-coupon", {"package_id": package_id})
+
+
+func buy_rmb_package(package_id: String) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/shop/buy-rmb", {"package_id": package_id})
+
+
+func use_skip_card(image_id: int, difficulty: String) -> Dictionary:
+	return await _request(HTTPClient.METHOD_POST, "/clear", {"image_id": image_id, "difficulty": difficulty, "use_skip_card": true})
+
+
 func consume_stamina(amount: int) -> Dictionary:
 	return await _request(HTTPClient.METHOD_POST, "/stamina/consume", {"amount": amount})
 

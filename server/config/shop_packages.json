@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "packages": [
+    {
+      "package_id": "free_package",
+      "title": "免费礼包",
+      "description": "每日免费领取 1 体力",
+      "price_type": "free",
+      "price": 0,
+      "daily_limit": 1,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 1
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "免",
+      "icon_url": "",
+      "icon_color": "#66BB6A"
+    },
+    {
+      "package_id": "coupon_100",
+      "title": "100点券礼包",
+      "description": "2 体力，每日限购 2 次",
+      "price_type": "coupon",
+      "price": 100,
+      "daily_limit": 2,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 2
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "体",
+      "icon_url": "",
+      "icon_color": "#66BB6A"
+    },
+    {
+      "package_id": "coupon_200",
+      "title": "200点券礼包",
+      "description": "5 体力，每日限购 1 次",
+      "price_type": "coupon",
+      "price": 200,
+      "daily_limit": 1,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 5
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "体",
+      "icon_url": "",
+      "icon_color": "#66BB6A"
+    },
+    {
+      "package_id": "coupon_500",
+      "title": "500点券礼包",
+      "description": "10 跳过卡，不限购",
+      "price_type": "coupon",
+      "price": 500,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "skip_card",
+          "amount": 10
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "跳",
+      "icon_url": "",
+      "icon_color": "#00E676"
+    },
+    {
+      "package_id": "coupon_2000",
+      "title": "2000点券礼包",
+      "description": "40 跳过卡，不限购",
+      "price_type": "coupon",
+      "price": 2000,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "skip_card",
+          "amount": 40
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "跳",
+      "icon_url": "",
+      "icon_color": "#00E676"
+    },
+    {
+      "package_id": "rmb_6",
+      "title": "6元礼包",
+      "description": "1 体力",
+      "price_type": "rmb",
+      "price": 6,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 1
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "6",
+      "icon_url": "",
+      "icon_color": "#FFD700"
+    },
+    {
+      "package_id": "rmb_30",
+      "title": "30元礼包",
+      "description": "5 体力 + 1 跳过卡",
+      "price_type": "rmb",
+      "price": 30,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 5
+        },
+        {
+          "type": "skip_card",
+          "amount": 1
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "30",
+      "icon_url": "",
+      "icon_color": "#FFD700"
+    },
+    {
+      "package_id": "rmb_68",
+      "title": "68元礼包",
+      "description": "12 体力 + 3 跳过卡",
+      "price_type": "rmb",
+      "price": 68,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 12
+        },
+        {
+          "type": "skip_card",
+          "amount": 3
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "68",
+      "icon_url": "",
+      "icon_color": "#FFD700"
+    },
+    {
+      "package_id": "rmb_128",
+      "title": "128元礼包",
+      "description": "24 体力 + 6 跳过卡",
+      "price_type": "rmb",
+      "price": 128,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 24
+        },
+        {
+          "type": "skip_card",
+          "amount": 6
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "128",
+      "icon_url": "",
+      "icon_color": "#FFD700"
+    },
+    {
+      "package_id": "rmb_198",
+      "title": "198元礼包",
+      "description": "38 体力 + 10 跳过卡",
+      "price_type": "rmb",
+      "price": 198,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 38
+        },
+        {
+          "type": "skip_card",
+          "amount": 10
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "198",
+      "icon_url": "",
+      "icon_color": "#FFD700"
+    },
+    {
+      "package_id": "rmb_328",
+      "title": "328元礼包",
+      "description": "65 体力 + 18 跳过卡",
+      "price_type": "rmb",
+      "price": 328,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 65
+        },
+        {
+          "type": "skip_card",
+          "amount": 18
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "328",
+      "icon_url": "",
+      "icon_color": "#FFD700"
+    },
+    {
+      "package_id": "rmb_648",
+      "title": "648元礼包",
+      "description": "130 体力 + 40 跳过卡",
+      "price_type": "rmb",
+      "price": 648,
+      "daily_limit": 0,
+      "items": [
+        {
+          "type": "stamina",
+          "amount": 130
+        },
+        {
+          "type": "skip_card",
+          "amount": 40
+        }
+      ],
+      "icon_type": "text",
+      "icon_char": "648",
+      "icon_url": "",
+      "icon_color": "#FFD700"
+    }
+  ]
+}

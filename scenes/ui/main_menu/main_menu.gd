@@ -176,7 +176,7 @@ func _on_lottery_pressed() -> void:
 
 
 func _on_exchange_pressed() -> void:
-	_show_placeholder("兑换")
+	get_tree().change_scene_to_file("res://scenes/ui/exchange/exchange_scene.tscn")
 
 
 func _on_inventory_pressed() -> void:
@@ -192,7 +192,7 @@ func _on_leaderboard_pressed() -> void:
 
 
 func _on_shop_pressed() -> void:
-	_show_placeholder("商店")
+	get_tree().change_scene_to_file("res://scenes/ui/shop/shop_scene.tscn")
 
 
 func _on_logout_pressed() -> void:
